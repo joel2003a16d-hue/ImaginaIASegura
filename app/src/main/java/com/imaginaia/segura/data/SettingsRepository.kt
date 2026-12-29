@@ -18,6 +18,18 @@ class SettingsRepository(context: Context) {
             prefs.edit().putString(KEY_HORDE_MODEL, value).apply()
         }
 
+    var autoTranslateEsToEn: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_TRANSLATE, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_AUTO_TRANSLATE, value).apply()
+        }
+
+    var qualityPreset: QualityPreset
+        get() = QualityPreset.fromId(prefs.getString(KEY_QUALITY_PRESET, QualityPreset.BALANCED.id))
+        set(value) {
+            prefs.edit().putString(KEY_QUALITY_PRESET, value.id).apply()
+        }
+
     var aiHordeApiKey: String
         get() = prefs.getString(KEY_HORDE_API_KEY, "") ?: ""
         set(value) {
@@ -33,6 +45,8 @@ class SettingsRepository(context: Context) {
     companion object {
         private const val KEY_PROVIDER = "provider"
         private const val KEY_HORDE_MODEL = "horde_model"
+        private const val KEY_AUTO_TRANSLATE = "auto_translate_en"
+        private const val KEY_QUALITY_PRESET = "quality_preset"
         private const val KEY_HORDE_API_KEY = "horde_api_key"
         private const val KEY_POLLINATIONS_API_KEY = "pollinations_api_key"
     }

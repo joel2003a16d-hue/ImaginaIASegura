@@ -99,10 +99,22 @@ fun FullScreenImageDialog(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "${record.styleName} · ${record.providerName} · ${record.width}×${record.height}",
+                        text = buildString {
+                            append("${record.styleName} · ${record.providerName} · ${record.width}×${record.height}")
+                            if (!record.qualityName.isNullOrBlank()) append(" · ${record.qualityName}")
+                            if (record.seedUsed != null) append(" · Seed ${record.seedUsed}")
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.LightGray
                     )
+                    if (!record.translatedPrompt.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "EN: ${record.translatedPrompt}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFA5B4FC)
+                        )
+                    }
                     Spacer(modifier = Modifier.height(8.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),

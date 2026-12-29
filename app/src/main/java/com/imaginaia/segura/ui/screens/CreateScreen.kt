@@ -21,16 +21,21 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Translate
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -49,6 +54,7 @@ import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -63,11 +69,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.imaginaia.segura.data.ArtStyle
 import com.imaginaia.segura.data.AspectRatioOption
+import com.imaginaia.segura.data.HordeModelStat
 import com.imaginaia.segura.data.ImageProvider
+import com.imaginaia.segura.data.QualityPreset
 import com.imaginaia.segura.data.SafeHordeModels
 import com.imaginaia.segura.data.SavedImageRecord
 import com.imaginaia.segura.ui.theme.EmeraldSafe
@@ -89,10 +98,16 @@ fun CreateScreen(
     state: MainUiState,
     onPromptChange: (String) -> Unit,
     onSuggestionClick: (String) -> Unit,
+    onAutoTranslateToggle: (Boolean) -> Unit,
     onStyleSelect: (ArtStyle) -> Unit,
     onRatioSelect: (AspectRatioOption) -> Unit,
+    onQualitySelect: (QualityPreset) -> Unit,
+    onExtraNegativeChange: (String) -> Unit,
+    onSeedChange: (String) -> Unit,
+    onClearSeed: () -> Unit,
     onProviderSelect: (ImageProvider) -> Unit,
     onHordeModelSelect: (String) -> Unit,
+    onRefreshHordeStats: () -> Unit,
     onGenerateClick: () -> Unit,
     onCancelClick: () -> Unit,
     onSaveToGallery: (SavedImageRecord) -> Unit,
@@ -102,6 +117,7 @@ fun CreateScreen(
 ) {
     val scrollState = rememberScrollState()
     var modelMenuExpanded by remember { mutableStateOf(false) }
+    var advancedExpanded by remember { mutableStateOf(false) }
     val currentModel = SafeHordeModels.byId(state.selectedHordeModelId)
 
     Column(
@@ -111,13 +127,13 @@ fun CreateScreen(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Result / Preview card
         val currentResult = state.currentResult
         when {
             state.isGenerating -> {
                 GeneratingStatusCard(
                     statusText = state.progress?.statusText ?: "Generando imagen...",
                     waitSeconds = state.progress?.waitSeconds,
+                    elapsedSeconds = state.progress?.elapsedSeconds ?: 0,
                     onCancelClick = onCancelClick
                 )
             }
@@ -137,7 +153,6 @@ fun CreateScreen(
             }
         }
 
-        // Error or safety banner
         AnimatedVisibility(visible = state.errorMessage != null) {
             state.errorMessage?.let { msg ->
                 AlertBannerCard(
@@ -149,7 +164,7 @@ fun CreateScreen(
             }
         }
 
-        // Prompt input card
+        // Prompt input card + ES->EN toggle
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
@@ -200,6 +215,43 @@ fun CreateScreen(
                 Spacer(modifier = Modifier.height(8.dp))
 
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Translate,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column {
+                            Text(
+                                text = "Traducir ES → EN automáticamente",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Mejora el realismo en modelos SDXL/Flux",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = state.autoTranslate,
+                        onCheckedChange = onAutoTranslateToggle
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -210,7 +262,7 @@ fun CreateScreen(
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = "Moderación automática obligatoria activa (solo contenido apto).",
+                        text = "Moderación obligatoria antes y después de traducir.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -292,6 +344,117 @@ fun CreateScreen(
             }
         }
 
+        // Collapsible creative controls card
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { advancedExpanded = !advancedExpanded }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Tune,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column {
+                            Text(
+                                text = "Controles creativos",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = buildString {
+                                    append(state.selectedQuality.displayName)
+                                    if (state.seedInput.isNotBlank()) append(" · Semilla ${state.seedInput}")
+                                    if (state.extraNegativePrompt.isNotBlank()) append(" · Negativo extra")
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = if (advancedExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        contentDescription = null
+                    )
+                }
+
+                AnimatedVisibility(visible = advancedExpanded) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Calidad (pasos de IA)",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                QualityPreset.entries.forEach { preset ->
+                                    FilterChip(
+                                        selected = state.selectedQuality == preset,
+                                        onClick = { onQualitySelect(preset) },
+                                        label = { Text(preset.displayName, maxLines = 1) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = state.seedInput,
+                            onValueChange = onSeedChange,
+                            label = { Text("Semilla / Seed (opcional)") },
+                            placeholder = { Text("Vacío = aleatoria") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            trailingIcon = {
+                                if (state.seedInput.isNotEmpty()) {
+                                    IconButton(onClick = onClearSeed) {
+                                        Icon(Icons.Outlined.Close, contentDescription = "Semilla aleatoria")
+                                    }
+                                }
+                            }
+                        )
+
+                        OutlinedTextField(
+                            value = state.extraNegativePrompt,
+                            onValueChange = onExtraNegativeChange,
+                            label = { Text("Evitar en la imagen (opcional)") },
+                            placeholder = { Text("Ej: texto borroso, dedos extra, marca de agua") },
+                            supportingText = {
+                                Text("Se añade siempre al filtro de seguridad obligatorio.")
+                            },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                    }
+                }
+            }
+        }
+
         // Free provider selector
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
@@ -338,45 +501,97 @@ fun CreateScreen(
             }
         }
 
-        // SFW model picker for AI Horde
+        // SFW model picker with live queue stats for AI Horde
         AnimatedVisibility(visible = state.selectedProvider == ImageProvider.AI_HORDE) {
-            ExposedDropdownMenuBox(
-                expanded = modelMenuExpanded,
-                onExpandedChange = { modelMenuExpanded = !modelMenuExpanded }
-            ) {
-                OutlinedTextField(
-                    value = currentModel.displayName,
-                    onValueChange = {},
-                    readOnly = true,
-                    label = { Text("Modelo seguro (AI Horde)") },
-                    trailingIcon = {
-                        ExposedDropdownMenuDefaults.TrailingIcon(expanded = modelMenuExpanded)
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .menuAnchor(MenuAnchorType.PrimaryNotEditable),
-                    shape = RoundedCornerShape(14.dp)
-                )
-                ExposedDropdownMenu(
-                    expanded = modelMenuExpanded,
-                    onDismissRequest = { modelMenuExpanded = false }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    SafeHordeModels.options.forEach { option ->
-                        DropdownMenuItem(
-                            text = { Text(option.displayName) },
-                            onClick = {
-                                onHordeModelSelect(option.id)
-                                modelMenuExpanded = false
-                            }
+                    ExposedDropdownMenuBox(
+                        expanded = modelMenuExpanded,
+                        onExpandedChange = { modelMenuExpanded = !modelMenuExpanded },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        OutlinedTextField(
+                            value = formatModelLabel(currentModel, state.hordeStats),
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Modelo seguro (cola en vivo)") },
+                            trailingIcon = {
+                                ExposedDropdownMenuDefaults.TrailingIcon(expanded = modelMenuExpanded)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .menuAnchor(MenuAnchorType.PrimaryNotEditable),
+                            shape = RoundedCornerShape(14.dp)
                         )
+                        ExposedDropdownMenu(
+                            expanded = modelMenuExpanded,
+                            onDismissRequest = { modelMenuExpanded = false }
+                        ) {
+                            SafeHordeModels.options.forEach { option ->
+                                val badge = formatStatBadge(option, state.hordeStats)
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text(
+                                                text = option.displayName,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            if (badge != null) {
+                                                Text(
+                                                    text = badge,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = EmeraldSafe
+                                                )
+                                            }
+                                        }
+                                    },
+                                    onClick = {
+                                        onHordeModelSelect(option.id)
+                                        modelMenuExpanded = false
+                                    }
+                                )
+                            }
+                        }
                     }
+
+                    IconButton(
+                        onClick = onRefreshHordeStats,
+                        enabled = !state.isRefreshingStats
+                    ) {
+                        if (state.isRefreshingStats) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Outlined.Refresh,
+                                contentDescription = "Actualizar tiempos de cola"
+                            )
+                        }
+                    }
+                }
+
+                val bestStat = SafeHordeModels.bestLiveOrder(state.hordeStats)
+                    .firstOrNull()
+                    ?.let { state.hordeStats[it] }
+                if (bestStat != null && bestStat.workers > 0) {
+                    Text(
+                        text = "Más rápido ahora: ${bestStat.name} (${bestStat.workers} GPUs · ~${formatEta(bestStat.etaSeconds)})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
 
         Spacer(modifier = Modifier.height(2.dp))
 
-        // Main CTA button
         Button(
             onClick = onGenerateClick,
             enabled = !state.isGenerating && state.prompt.isNotBlank(),
@@ -461,14 +676,14 @@ private fun EmptyCanvasHero(onSuggestionClick: (String) -> Unit) {
                         modifier = Modifier.size(26.dp)
                     )
                     Text(
-                        text = "Crea sin pagar",
+                        text = "Crea sin pagar · v1.1",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = Color.White
                     )
                 }
                 Text(
-                    text = "Genera imágenes realistas e ilustraciones desde texto con motores comunitarios gratuitos y filtro de seguridad activo.",
+                    text = "Ahora con traducción automática ES → EN, tiempos de cola en vivo, calidad ajustable, semilla fija y auto-reintento en Pollinations.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = Color.White.copy(alpha = 0.92f)
                 )
@@ -492,6 +707,7 @@ private fun EmptyCanvasHero(onSuggestionClick: (String) -> Unit) {
 private fun GeneratingStatusCard(
     statusText: String,
     waitSeconds: Int?,
+    elapsedSeconds: Int,
     onCancelClick: () -> Unit
 ) {
     Card(
@@ -506,7 +722,7 @@ private fun GeneratingStatusCard(
                 .fillMaxWidth()
                 .padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             CircularProgressIndicator(
                 modifier = Modifier.size(44.dp),
@@ -517,19 +733,20 @@ private fun GeneratingStatusCard(
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold
             )
-            if (waitSeconds != null && waitSeconds > 0) {
-                Text(
-                    text = "Espera estimada en cola gratuita: ${formatEta(waitSeconds)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            } else {
-                Text(
-                    text = "Los servidores gratuitos no cobran pero pueden tardar unos momentos.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            val meta = buildString {
+                if (waitSeconds != null && waitSeconds > 0) {
+                    append("Espera est.: ${formatEta(waitSeconds)}")
+                }
+                if (elapsedSeconds > 0) {
+                    if (isNotEmpty()) append(" · ")
+                    append("Transcurrido: ${formatEta(elapsedSeconds)}")
+                }
             }
+            Text(
+                text = meta.ifEmpty { "Los servidores gratuitos no cobran pero pueden tardar unos momentos." },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             OutlinedButton(onClick = onCancelClick, shape = RoundedCornerShape(12.dp)) {
                 Icon(
                     imageVector = Icons.Outlined.Close,
@@ -583,7 +800,7 @@ private fun GeneratedResultCard(
 
             Column(
                 modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
                     text = record.prompt,
@@ -591,8 +808,20 @@ private fun GeneratedResultCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (!record.translatedPrompt.isNullOrBlank()) {
+                    Text(
+                        text = "EN: ${record.translatedPrompt}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 Text(
-                    text = "${record.providerName} · ${record.modelName} · ${record.width}×${record.height}",
+                    text = buildString {
+                        append("${record.providerName} · ${record.modelName} · ${record.width}×${record.height}")
+                        if (record.seedUsed != null) append(" · Seed ${record.seedUsed}")
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -674,6 +903,30 @@ private fun AlertBannerCard(
                 }
             }
         }
+    }
+}
+
+private fun formatModelLabel(
+    option: SafeHordeModels.ModelOption,
+    stats: Map<String, HordeModelStat>
+): String {
+    val badge = formatStatBadge(option, stats)
+    return if (badge != null) "${option.displayName} · $badge" else option.displayName
+}
+
+private fun formatStatBadge(
+    option: SafeHordeModels.ModelOption,
+    stats: Map<String, HordeModelStat>
+): String? {
+    if (stats.isEmpty()) return null
+    val best = option.models.mapNotNull { stats[it] }
+        .filter { it.workers > 0 }
+        .minByOrNull { if (it.etaSeconds > 0) it.etaSeconds else Int.MAX_VALUE }
+        ?: return null
+    return if (best.etaSeconds > 0) {
+        "${best.workers} GPUs · ~${formatEta(best.etaSeconds)}"
+    } else {
+        "${best.workers} GPUs"
     }
 }
 

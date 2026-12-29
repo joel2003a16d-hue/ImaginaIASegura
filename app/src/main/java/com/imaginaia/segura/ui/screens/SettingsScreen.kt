@@ -189,7 +189,7 @@ fun SettingsScreen(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "ImaginaIA Segura · Versión 1.0.0",
+                    text = "ImaginaIA Segura · Versión 1.1.0",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

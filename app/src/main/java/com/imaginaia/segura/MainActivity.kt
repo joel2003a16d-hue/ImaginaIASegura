@@ -156,10 +156,16 @@ private fun ImaginaIAApp(vm: MainViewModel = viewModel()) {
                 state = state,
                 onPromptChange = vm::updatePrompt,
                 onSuggestionClick = vm::applySuggestion,
+                onAutoTranslateToggle = vm::toggleAutoTranslate,
                 onStyleSelect = vm::selectStyle,
                 onRatioSelect = vm::selectRatio,
+                onQualitySelect = vm::selectQuality,
+                onExtraNegativeChange = vm::updateExtraNegativePrompt,
+                onSeedChange = vm::updateSeedInput,
+                onClearSeed = vm::clearSeed,
                 onProviderSelect = vm::selectProvider,
                 onHordeModelSelect = vm::selectHordeModel,
+                onRefreshHordeStats = vm::refreshHordeStats,
                 onGenerateClick = vm::generateImage,
                 onCancelClick = vm::cancelGeneration,
                 onSaveToGallery = vm::exportToGallery,
@@ -190,7 +196,7 @@ private fun ImaginaIAApp(vm: MainViewModel = viewModel()) {
             onDismiss = { vm.openViewer(null) },
             onSave = { vm.exportToGallery(record) },
             onShare = { shareRecord(record) },
-            onReusePrompt = { vm.reusePrompt(record) },
+            onReusePrompt = { vm.reusePrompt(record, includeSeed = true) },
             onDelete = { vm.deleteRecord(record) }
         )
     }

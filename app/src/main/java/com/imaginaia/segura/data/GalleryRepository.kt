@@ -34,7 +34,10 @@ class GalleryRepository(private val context: Context) {
         providerName: String,
         modelName: String,
         width: Int,
-        height: Int
+        height: Int,
+        translatedPrompt: String? = null,
+        seedUsed: Long? = null,
+        qualityName: String? = null
     ): SavedImageRecord = withContext(Dispatchers.IO) {
         val id = UUID.randomUUID().toString()
         val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
@@ -54,7 +57,10 @@ class GalleryRepository(private val context: Context) {
             modelName = modelName,
             width = bitmap.width.takeIf { it > 0 } ?: width,
             height = bitmap.height.takeIf { it > 0 } ?: height,
-            createdAt = System.currentTimeMillis()
+            createdAt = System.currentTimeMillis(),
+            translatedPrompt = translatedPrompt,
+            seedUsed = seedUsed,
+            qualityName = qualityName
         )
 
         val current = loadAllRecordsInternal().toMutableList()
@@ -155,6 +161,9 @@ class GalleryRepository(private val context: Context) {
                     val obj = array.getJSONObject(i)
                     val path = obj.getString("filePath")
                     if (File(path).exists()) {
+                        val seedVal = if (obj.has("seedUsed") && !obj.isNull("seedUsed")) {
+                            obj.optLong("seedUsed")
+                        } else null
                         add(
                             SavedImageRecord(
                                 id = obj.getString("id"),
@@ -165,7 +174,10 @@ class GalleryRepository(private val context: Context) {
                                 modelName = obj.optString("modelName", ""),
                                 width = obj.optInt("width", 512),
                                 height = obj.optInt("height", 512),
-                                createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                                createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
+                                translatedPrompt = obj.optString("translatedPrompt").takeIf { it.isNotBlank() },
+                                seedUsed = seedVal,
+                                qualityName = obj.optString("qualityName").takeIf { it.isNotBlank() }
                             )
                         )
                     }
@@ -188,6 +200,15 @@ class GalleryRepository(private val context: Context) {
                     put("width", rec.width)
                     put("height", rec.height)
                     put("createdAt", rec.createdAt)
+                    if (!rec.translatedPrompt.isNullOrBlank()) {
+                        put("translatedPrompt", rec.translatedPrompt)
+                    }
+                    if (rec.seedUsed != null) {
+                        put("seedUsed", rec.seedUsed)
+                    }
+                    if (!rec.qualityName.isNullOrBlank()) {
+                        put("qualityName", rec.qualityName)
+                    }
                 }
             )
         }

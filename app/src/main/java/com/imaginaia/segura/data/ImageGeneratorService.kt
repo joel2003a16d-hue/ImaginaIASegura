@@ -2,6 +2,7 @@ package com.imaginaia.segura.data
 
 import android.util.Base64
 import com.imaginaia.segura.safety.SafetyFilter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -26,41 +27,130 @@ class ImageGeneratorService {
         .writeTimeout(25, TimeUnit.SECONDS)
         .build()
 
+    private val translator = PromptTranslator()
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    suspend fun fetchHordeModelStats(): Map<String, HordeModelStat> = withContext(Dispatchers.IO) {
+        runCatching {
+            val request = Request.Builder()
+                .url("$AI_HORDE_BASE/status/models?type=image")
+                .header("Client-Agent", CLIENT_AGENT)
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@withContext emptyMap()
+                val raw = response.body?.string().orEmpty()
+                val array = JSONArray(raw)
+                buildMap {
+                    for (i in 0 until array.length()) {
+                        val obj = array.optJSONObject(i) ?: continue
+                        val name = obj.optString("name")
+                        if (name in SafeHordeModels.allSafeModelNames) {
+                            put(
+                                name,
+                                HordeModelStat(
+                                    name = name,
+                                    workers = obj.optInt("count", 0),
+                                    etaSeconds = obj.optInt("eta", 0),
+                                    queuedJobs = obj.optDouble("jobs", 0.0).toInt()
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
 
     suspend fun generate(
         provider: ImageProvider,
         userPrompt: String,
         style: ArtStyle,
         aspectRatio: AspectRatioOption,
+        quality: QualityPreset,
+        extraNegativePrompt: String,
+        fixedSeed: Long?,
+        autoTranslate: Boolean,
         hordeModelOption: SafeHordeModels.ModelOption,
+        hordeStats: Map<String, HordeModelStat>,
         aiHordeApiKey: String,
         pollinationsApiKey: String,
         onProgress: (GenerationProgress) -> Unit
     ): GeneratedImageData = withContext(Dispatchers.IO) {
-        // Defense-in-depth: verify prompt passes safety filter at service layer as well
-        val safety = SafetyFilter.checkPrompt(userPrompt)
-        if (!safety.isAllowed) {
+        val startedMs = System.currentTimeMillis()
+        fun elapsed(): Int = ((System.currentTimeMillis() - startedMs) / 1000L).toInt().coerceAtLeast(0)
+
+        // Layer 1: Safety check on original prompt
+        val initialSafety = SafetyFilter.checkPrompt(userPrompt)
+        if (!initialSafety.isAllowed) {
             throw SafetyBlockedException(
-                safety.reason ?: "El prompt no cumple las políticas de seguridad."
+                initialSafety.reason ?: "El prompt no cumple las políticas de seguridad."
             )
         }
 
-        val styledPrompt = "$userPrompt, ${style.promptSuffix}"
+        // Optional ES/auto -> EN translation for higher visual fidelity
+        var effectivePrompt = userPrompt.trim()
+        var translatedText: String? = null
+        if (autoTranslate) {
+            onProgress(
+                GenerationProgress(
+                    statusText = "Optimizando descripción (ES → EN)...",
+                    elapsedSeconds = elapsed()
+                )
+            )
+            val result = translator.translateToEnglish(effectivePrompt)
+            if (result.wasTranslated) {
+                // Layer 2: Safety check on translated prompt as well (defense in depth)
+                val translatedSafety = SafetyFilter.checkPrompt(result.text)
+                if (!translatedSafety.isAllowed) {
+                    throw SafetyBlockedException(
+                        translatedSafety.reason ?: "El prompt traducido no cumple las políticas de seguridad."
+                    )
+                }
+                effectivePrompt = result.text
+                translatedText = result.text
+            }
+        }
+
+        val styledPrompt = "$effectivePrompt, ${style.promptSuffix}"
+        val seedToUse = fixedSeed ?: Random.nextLong(1L, 999_999_999L)
+
+        // Mandatory safety negative prompt is ALWAYS included and cannot be replaced
+        val combinedNegative = if (extraNegativePrompt.isNotBlank()) {
+            "${extraNegativePrompt.trim()}, ${SafetyFilter.MANDATORY_NEGATIVE_PROMPT}"
+        } else {
+            SafetyFilter.MANDATORY_NEGATIVE_PROMPT
+        }
 
         when (provider) {
-            ImageProvider.AI_HORDE -> generateWithAiHorde(
-                prompt = styledPrompt,
-                aspectRatio = aspectRatio,
-                modelOption = hordeModelOption,
-                apiKey = aiHordeApiKey.ifBlank { ANONYMOUS_HORDE_KEY },
-                onProgress = onProgress
-            )
+            ImageProvider.AI_HORDE -> {
+                val orderedModels = if (hordeModelOption.id == SafeHordeModels.AUTO_FAST_ID) {
+                    SafeHordeModels.bestLiveOrder(hordeStats)
+                } else {
+                    hordeModelOption.models
+                }
+                generateWithAiHorde(
+                    prompt = styledPrompt,
+                    negativePrompt = combinedNegative,
+                    aspectRatio = aspectRatio,
+                    quality = quality,
+                    seed = seedToUse,
+                    modelNames = orderedModels,
+                    fallbackModelLabel = hordeModelOption.displayName,
+                    apiKey = aiHordeApiKey.ifBlank { ANONYMOUS_HORDE_KEY },
+                    translatedPrompt = translatedText,
+                    elapsedFn = ::elapsed,
+                    onProgress = onProgress
+                )
+            }
 
             ImageProvider.POLLINATIONS -> generateWithPollinations(
                 prompt = styledPrompt,
                 aspectRatio = aspectRatio,
+                seed = seedToUse,
                 apiKey = pollinationsApiKey,
+                translatedPrompt = translatedText,
+                elapsedFn = ::elapsed,
                 onProgress = onProgress
             )
         }
@@ -80,26 +170,33 @@ class ImageGeneratorService {
 
     private suspend fun generateWithAiHorde(
         prompt: String,
+        negativePrompt: String,
         aspectRatio: AspectRatioOption,
-        modelOption: SafeHordeModels.ModelOption,
+        quality: QualityPreset,
+        seed: Long,
+        modelNames: List<String>,
+        fallbackModelLabel: String,
         apiKey: String,
+        translatedPrompt: String?,
+        elapsedFn: () -> Int,
         onProgress: (GenerationProgress) -> Unit
     ): GeneratedImageData {
         onProgress(
             GenerationProgress(
                 statusText = "Enviando solicitud segura a AI Horde...",
-                isIndeterminate = true
+                elapsedSeconds = elapsedFn()
             )
         )
 
-        val fullPrompt = "$prompt ### ${SafetyFilter.MANDATORY_NEGATIVE_PROMPT}"
+        val fullPrompt = "$prompt ### $negativePrompt"
         val params = JSONObject().apply {
             put("width", aspectRatio.hordeWidth)
             put("height", aspectRatio.hordeHeight)
-            put("steps", 20)
+            put("steps", quality.steps)
             put("n", 1)
             put("sampler_name", "k_euler_a")
-            put("cfg_scale", 7.0)
+            put("cfg_scale", quality.cfgScale)
+            put("seed", seed.toString())
         }
 
         val payload = JSONObject().apply {
@@ -110,7 +207,7 @@ class ImageGeneratorService {
             put("trusted_workers", false)
             put("slow_workers", true)
             put("r2", true)
-            put("models", JSONArray(modelOption.models))
+            put("models", JSONArray(modelNames))
         }
 
         val submitRequest = Request.Builder()
@@ -136,6 +233,7 @@ class ImageGeneratorService {
         onProgress(
             GenerationProgress(
                 statusText = "En cola comunitaria gratuita...",
+                elapsedSeconds = elapsedFn(),
                 activeJobId = jobId
             )
         )
@@ -179,6 +277,7 @@ class ImageGeneratorService {
                     onProgress(
                         GenerationProgress(
                             statusText = "Descargando imagen terminada...",
+                            elapsedSeconds = elapsedFn(),
                             activeJobId = jobId
                         )
                     )
@@ -195,12 +294,12 @@ class ImageGeneratorService {
                         statusText = statusLabel,
                         queuePosition = queuePosition.takeIf { it > 0 && processing == 0 },
                         waitSeconds = waitTime.takeIf { it > 0 },
+                        elapsedSeconds = elapsedFn(),
                         activeJobId = jobId
                     )
                 )
             }
 
-            // Retrieve completed generation result
             val statusRequest = Request.Builder()
                 .url("$AI_HORDE_BASE/generate/status/$jobId")
                 .header("Client-Agent", CLIENT_AGENT)
@@ -226,7 +325,8 @@ class ImageGeneratorService {
                 )
             }
 
-            val modelUsed = first.optString("model", modelOption.displayName)
+            val modelUsed = first.optString("model", fallbackModelLabel)
+            val returnedSeed = first.optString("seed").toLongOrNull() ?: seed
             val imgField = first.optString("img", "")
             if (imgField.isBlank()) {
                 throw IOException("El resultado de AI Horde no contenía datos de imagen.")
@@ -242,10 +342,11 @@ class ImageGeneratorService {
                 bytes = imageBytes,
                 modelUsed = modelUsed,
                 width = aspectRatio.hordeWidth,
-                height = aspectRatio.hordeHeight
+                height = aspectRatio.hordeHeight,
+                seedUsed = returnedSeed,
+                translatedPrompt = translatedPrompt
             )
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            // Politely cancel remote queue job when user taps Cancel
+        } catch (e: CancellationException) {
             runCatching {
                 val cancelReq = Request.Builder()
                     .url("$AI_HORDE_BASE/generate/status/$jobId")
@@ -262,19 +363,15 @@ class ImageGeneratorService {
     private suspend fun generateWithPollinations(
         prompt: String,
         aspectRatio: AspectRatioOption,
+        seed: Long,
         apiKey: String,
+        translatedPrompt: String?,
+        elapsedFn: () -> Int,
         onProgress: (GenerationProgress) -> Unit
     ): GeneratedImageData {
-        onProgress(
-            GenerationProgress(
-                statusText = "Generando imagen con Pollinations (safe=true)...",
-                isIndeterminate = true
-            )
-        )
-
         val encoded = URLEncoder.encode(prompt, "UTF-8").replace("+", "%20")
-        val seed = Random.nextInt(1, 9999999)
         val trimmedKey = apiKey.trim()
+        val maxAttempts = if (trimmedKey.isNotEmpty()) 2 else 3
 
         val url = if (trimmedKey.isNotEmpty()) {
             "https://gen.pollinations.ai/image/$encoded" +
@@ -287,37 +384,84 @@ class ImageGeneratorService {
                 "&height=${aspectRatio.pollinationsHeight}&seed=$seed&safe=true&nologo=true"
         }
 
-        val request = Request.Builder()
-            .url(url)
-            .header("User-Agent", CLIENT_AGENT)
-            .build()
+        var lastError: IOException? = null
 
-        return client.newCall(request).execute().use { response ->
-            val contentType = response.header("Content-Type").orEmpty()
-            val bytes = response.body?.bytes() ?: ByteArray(0)
-
-            if (!response.isSuccessful) {
-                val bodyText = bytes.toString(Charsets.UTF_8)
-                val friendly = when (response.code) {
-                    402 -> "Pollinations gratis permite aprox. 1 imagen cada 45 segundos por red. Espera un momento o usa AI Horde."
-                    401 -> "La clave de Pollinations no es válida. Déjala vacía para el modo gratuito o revísala en Ajustes."
-                    503 -> "Pollinations gratuito está saturado ahora mismo. Espera unos segundos o cambia a AI Horde."
-                    else -> parseErrorMessage(bodyText) ?: "Error HTTP ${response.code}"
-                }
-                throw IOException(friendly)
-            }
-
-            if (!contentType.startsWith("image/") || bytes.size < 256) {
-                throw IOException("Pollinations no devolvió una imagen válida. Prueba AI Horde.")
-            }
-
-            GeneratedImageData(
-                bytes = bytes,
-                modelUsed = if (trimmedKey.isNotEmpty()) "flux (Pollinations)" else "Pollinations Free",
-                width = aspectRatio.pollinationsWidth,
-                height = aspectRatio.pollinationsHeight
+        for (attempt in 1..maxAttempts) {
+            coroutineContext.ensureActive()
+            onProgress(
+                GenerationProgress(
+                    statusText = if (attempt == 1) {
+                        "Generando imagen con Pollinations (safe=true)..."
+                    } else {
+                        "Reintentando Pollinations (intento $attempt/$maxAttempts)..."
+                    },
+                    elapsedSeconds = elapsedFn(),
+                    retryAttempt = attempt.takeIf { it > 1 }
+                )
             )
+
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", CLIENT_AGENT)
+                .build()
+
+            val retryWaitSeconds: Int? = client.newCall(request).execute().use { response ->
+                val contentType = response.header("Content-Type").orEmpty()
+                val bytes = response.body?.bytes() ?: ByteArray(0)
+
+                if (response.isSuccessful) {
+                    if (!contentType.startsWith("image/") || bytes.size < 256) {
+                        lastError = IOException("Pollinations no devolvió una imagen válida. Prueba AI Horde.")
+                        return@use null
+                    }
+                    return GeneratedImageData(
+                        bytes = bytes,
+                        modelUsed = if (trimmedKey.isNotEmpty()) "flux (Pollinations)" else "Pollinations Free",
+                        width = aspectRatio.pollinationsWidth,
+                        height = aspectRatio.pollinationsHeight,
+                        seedUsed = seed,
+                        translatedPrompt = translatedPrompt
+                    )
+                }
+
+                val bodyText = bytes.toString(Charsets.UTF_8)
+                when (response.code) {
+                    503 -> {
+                        lastError = IOException("Pollinations gratuito está saturado ahora mismo. Cambia a AI Horde o intenta de nuevo en unos segundos.")
+                        if (attempt < maxAttempts) 8 else null
+                    }
+                    402 -> {
+                        lastError = IOException("Pollinations gratis permite aprox. 1 imagen cada 45 s por red. Espera un momento o usa AI Horde.")
+                        if (attempt < maxAttempts && trimmedKey.isEmpty()) 12 else null
+                    }
+                    401 -> {
+                        throw IOException("La clave de Pollinations no es válida. Déjala vacía para el modo gratuito o revísala en Ajustes.")
+                    }
+                    else -> {
+                        throw IOException(parseErrorMessage(bodyText) ?: "Error HTTP ${response.code}")
+                    }
+                }
+            }
+
+            if (retryWaitSeconds != null) {
+                for (rem in retryWaitSeconds downTo 1) {
+                    coroutineContext.ensureActive()
+                    onProgress(
+                        GenerationProgress(
+                            statusText = "Servidor ocupado · Reintentando en $rem s ($attempt/$maxAttempts)...",
+                            waitSeconds = rem,
+                            elapsedSeconds = elapsedFn(),
+                            retryAttempt = attempt
+                        )
+                    )
+                    delay(1000L)
+                }
+            } else {
+                break
+            }
         }
+
+        throw lastError ?: IOException("Pollinations no pudo completar la solicitud. Prueba AI Horde.")
     }
 
     private fun downloadBytes(url: String): ByteArray {
@@ -349,7 +493,7 @@ class ImageGeneratorService {
     companion object {
         private const val AI_HORDE_BASE = "https://aihorde.net/api/v2"
         private const val ANONYMOUS_HORDE_KEY = "0000000000"
-        private const val CLIENT_AGENT = "ImaginaIASegura:1.0:android"
+        private const val CLIENT_AGENT = "ImaginaIASegura:1.1:android"
     }
 }
 

@@ -7,8 +7,10 @@ import com.imaginaia.segura.data.ArtStyle
 import com.imaginaia.segura.data.AspectRatioOption
 import com.imaginaia.segura.data.GalleryRepository
 import com.imaginaia.segura.data.GenerationProgress
+import com.imaginaia.segura.data.HordeModelStat
 import com.imaginaia.segura.data.ImageGeneratorService
 import com.imaginaia.segura.data.ImageProvider
+import com.imaginaia.segura.data.QualityPreset
 import com.imaginaia.segura.data.SafeHordeModels
 import com.imaginaia.segura.data.SafetyBlockedException
 import com.imaginaia.segura.data.SavedImageRecord
@@ -29,8 +31,14 @@ data class MainUiState(
     val prompt: String = "",
     val selectedStyle: ArtStyle = ArtStyle.REALISTIC,
     val selectedRatio: AspectRatioOption = AspectRatioOption.SQUARE,
+    val selectedQuality: QualityPreset = QualityPreset.BALANCED,
+    val autoTranslate: Boolean = true,
+    val extraNegativePrompt: String = "",
+    val seedInput: String = "",
     val selectedProvider: ImageProvider = ImageProvider.AI_HORDE,
     val selectedHordeModelId: String = SafeHordeModels.AUTO_FAST_ID,
+    val hordeStats: Map<String, HordeModelStat> = emptyMap(),
+    val isRefreshingStats: Boolean = false,
     val aiHordeApiKey: String = "",
     val pollinationsApiKey: String = "",
     val isGenerating: Boolean = false,
@@ -54,6 +62,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         MainUiState(
             selectedProvider = settings.selectedProvider,
             selectedHordeModelId = settings.selectedHordeModelId,
+            autoTranslate = settings.autoTranslateEsToEn,
+            selectedQuality = settings.qualityPreset,
             aiHordeApiKey = settings.aiHordeApiKey,
             pollinationsApiKey = settings.pollinationsApiKey
         )
@@ -66,6 +76,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val loaded = galleryRepo.loadRecords()
             _uiState.update { it.copy(gallery = loaded) }
+        }
+        refreshHordeStats()
+    }
+
+    fun refreshHordeStats() {
+        if (_uiState.value.isRefreshingStats) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRefreshingStats = true) }
+            val stats = generatorService.fetchHordeModelStats()
+            _uiState.update {
+                it.copy(
+                    hordeStats = if (stats.isNotEmpty()) stats else it.hordeStats,
+                    isRefreshingStats = false
+                )
+            }
         }
     }
 
@@ -103,6 +128,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(selectedRatio = ratio) }
     }
 
+    fun selectQuality(quality: QualityPreset) {
+        settings.qualityPreset = quality
+        _uiState.update { it.copy(selectedQuality = quality) }
+    }
+
+    fun toggleAutoTranslate(enabled: Boolean) {
+        settings.autoTranslateEsToEn = enabled
+        _uiState.update { it.copy(autoTranslate = enabled) }
+    }
+
+    fun updateExtraNegativePrompt(value: String) {
+        _uiState.update { it.copy(extraNegativePrompt = value.take(200)) }
+    }
+
+    fun updateSeedInput(value: String) {
+        val digitsOnly = value.filter { it.isDigit() }.take(12)
+        _uiState.update { it.copy(seedInput = digitsOnly) }
+    }
+
+    fun clearSeed() {
+        _uiState.update { it.copy(seedInput = "") }
+    }
+
     fun selectProvider(provider: ImageProvider) {
         settings.selectedProvider = provider
         _uiState.update {
@@ -111,6 +159,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 errorMessage = null,
                 canSuggestSwitchToHorde = false
             )
+        }
+        if (provider == ImageProvider.AI_HORDE && _uiState.value.hordeStats.isEmpty()) {
+            refreshHordeStats()
         }
     }
 
@@ -137,10 +188,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(statusMessage = null) }
     }
 
-    fun reusePrompt(record: SavedImageRecord) {
+    fun reusePrompt(record: SavedImageRecord, includeSeed: Boolean = false) {
         _uiState.update {
             it.copy(
                 prompt = record.prompt,
+                seedInput = if (includeSeed && record.seedUsed != null) record.seedUsed.toString() else it.seedInput,
                 currentTab = AppTab.CREATE,
                 viewerRecord = null,
                 errorMessage = null,
@@ -167,6 +219,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         val modelOption = SafeHordeModels.byId(state.selectedHordeModelId)
         val promptSnapshot = state.prompt.trim()
+        val fixedSeed = state.seedInput.toLongOrNull()
 
         _uiState.update {
             it.copy(
@@ -180,12 +233,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         generationJob = viewModelScope.launch {
             try {
+                // Ensure fresh stats if auto-picking fastest AI Horde SFW model
+                val liveStats = if (state.selectedProvider == ImageProvider.AI_HORDE &&
+                    state.hordeStats.isEmpty()
+                ) {
+                    generatorService.fetchHordeModelStats().also { fetched ->
+                        if (fetched.isNotEmpty()) {
+                            _uiState.update { it.copy(hordeStats = fetched) }
+                        }
+                    }
+                } else {
+                    state.hordeStats
+                }
+
                 val data = generatorService.generate(
                     provider = state.selectedProvider,
                     userPrompt = promptSnapshot,
                     style = state.selectedStyle,
                     aspectRatio = state.selectedRatio,
+                    quality = state.selectedQuality,
+                    extraNegativePrompt = state.extraNegativePrompt,
+                    fixedSeed = fixedSeed,
+                    autoTranslate = state.autoTranslate,
                     hordeModelOption = modelOption,
+                    hordeStats = liveStats,
                     aiHordeApiKey = state.aiHordeApiKey,
                     pollinationsApiKey = state.pollinationsApiKey,
                     onProgress = { progress ->
@@ -200,7 +271,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     providerName = state.selectedProvider.displayName,
                     modelName = data.modelUsed,
                     width = data.width,
-                    height = data.height
+                    height = data.height,
+                    translatedPrompt = data.translatedPrompt,
+                    seedUsed = data.seedUsed,
+                    qualityName = state.selectedQuality.displayName
                 )
 
                 val updatedGallery = galleryRepo.loadRecords()
