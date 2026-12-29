@@ -4,9 +4,12 @@ Aplicación Android nativa (**Kotlin + Jetpack Compose / Material 3**) para gene
 
 ## Descarga del APK
 
-Ve a la sección **[Releases](../../releases/latest)** y descarga `ImaginaIASegura.apk` (Android 7.0 o superior, `minSdk 24` / `targetSdk 35`).
+Descarga directa: **[ImaginaIASegura.apk (17 MB)](https://github.com/joel2003a16d-hue/ImaginaIASegura/raw/main/releases/ImaginaIASegura.apk)**
 
-> Para instalarlo en tu teléfono Android, activa «Instalar aplicaciones desconocidas» cuando el sistema te lo solicite.
+- Compatibilidad: Android 7.0 o superior (`minSdk 24` / `targetSdk 35`)
+- SHA-256: `b76dae3de614435a2d1153a4bb2e9a5910a09f068893ab2d2bc6d48e9e4a7637`
+
+> Para instalarlo en tu teléfono Android, abre el archivo descargado y activa «Instalar aplicaciones desconocidas» cuando el sistema te lo solicite.
 
 ## Características
 
